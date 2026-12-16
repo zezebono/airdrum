@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Air Drum · 자유 연주</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><svg viewBox="0 0 34 33" width="35" height="35" aria-hidden="true"><path d="M1 28 13 5h6L7 28zm10 0L23 5h6L17 28zm10 0 7-13 5 13z" fill="currentColor"/></svg>AIR DRUM</div>
+    <span class="mode">자유 연주</span>
+    <button id="help"><span class="question">?</span> 연주 방법</button>
+  </header>
+
+  <main>
+    <div class="workspace">
+      <section class="stage" id="stage" aria-label="가상 드럼 세트">
+        <video id="video" muted playsinline></video>
+        <canvas id="feed" width="1280" height="720" aria-hidden="true"></canvas>
+        <canvas id="kit" width="960" height="540" aria-hidden="true"></canvas>
+        <canvas id="scene" width="960" height="540"></canvas>
+        <canvas id="sticks" width="1440" height="810" aria-hidden="true"></canvas>
+        <div class="onstage">
+          <div class="status"><i></i><span id="state">카메라 대기</span></div>
+          <div class="tools">
+            <button id="bind" hidden title="스틱 다시 맞추기 (R)">스틱 다시 맞추기</button>
+            <button id="guides" hidden>가이드 숨기기</button>
+            <button id="full" title="연주 화면 확대" aria-label="연주 화면 확대"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
+          </div>
+        </div>
+        <div id="intro">
+          <button id="start"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/></svg><span>카메라 켜기</span></button>
+          <p id="message" role="status">드럼스틱을 잡듯 손을 가볍게 쥐어 보세요</p>
+        </div>
+        <div id="gripHint" hidden>가슴 높이에서 스틱을 쥔 자세로 잠시 멈춰 주세요</div>
+        <div id="handState" hidden></div>
+        <button id="stop" hidden>카메라 끄기</button>
+      </section>
+      <div class="strip">
+        <div class="strip-head"><h2>악기 소리</h2><span>버튼이나 키보드로 미리 들어보세요</span></div>
+        <div id="pads"></div>
+      </div>
+    </div>
+
+    <aside>
+      <section class="controls">
+        <div class="row"><h2>연주 설정</h2><button id="reset">초기화</button></div>
+        <label for="volume">음량 <output id="volumeVal"></output></label>
+        <input id="volume" type="range" min="0" max="100" value="62">
+        <label for="offset">악기 높이 <output id="offsetVal"></output></label>
+        <input id="offset" type="range" min="-60" max="60" value="0" step="2">
+        <label for="sensitivity">타격 감도 <output id="sensitivityVal"></output></label>
+        <input id="sensitivity" type="range" min="0" max="100" value="50">
+        <label for="lead">소리 앞당기기 <output id="leadVal"></output></label>
+        <input id="lead" type="range" min="0" max="20" value="0">
+        <p class="hint">연속 하강할 때만 적용돼요. 이동할 때도 소리가 나면 값을 줄여 보세요.</p>
+        <div class="foot">
+          <div class="row"><label for="pedal">킥 페달</label>
+            <select id="pedal"><option value="off">끄기</option><option value="right">오른발</option><option value="left">왼발</option></select>
+          </div>
+          <p class="hint" id="pedalState">발 추적을 끄면 손 인식에 집중할 수 있어요.</p>
+        </div>
+      </section>
+      <section class="metrics">
+        <div class="row"><h2>입력 상태</h2><span class="signal" aria-hidden="true">▂▅▇</span></div>
+        <div class="readouts">
+          <div><span>손 분석 속도</span><strong id="fps">—</strong> fps</div>
+          <div><span>처리 시간</span><strong id="latency">—</strong> ms</div>
+        </div>
+        <p class="hint" id="delayHint">영상 수신부터 손 인식까지의 중앙값입니다. 카메라와 오디오 장치의 지연은 제외돼요.</p>
+        <div class="row gaps"><span>입력 끊김</span><b id="gaps">—</b></div>
+        <div class="row last"><span>최근 타격</span><b id="last">없음</b></div>
+      </section>
+    </aside>
+  </main>
+  <footer>
+    <span><svg viewBox="0 0 24 24"><path d="M6 10V7a6 6 0 0 1 12 0v3"/><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M12 14v3"/></svg>영상은 이 PC에서만 처리합니다.</span>
+    <span>빠른 반응을 위해 내장 스피커나 유선 이어폰을 권장합니다.</span>
+  </footer>
+
+  <dialog id="guide">
+    <form method="dialog"><button class="close" aria-label="닫기">×</button></form>
+    <h2>맨손으로 드럼 연주하기</h2>
+    <ol>
+      <li><b>처음에 스틱을 잡으세요.</b> 가슴 높이에서 손을 어깨너비로 벌리고 양손에 스틱이 있다고 생각하며 손가락을 말아 주세요. 엄지와 검지는 가볍게 맞댑니다. 원이 차면 한 손씩 스틱이 붙어요.</li>
+      <li><b>손목을 움직여 보세요.</b> 스틱이 약간 위를 보도록 쥔 자세가 기준입니다. 방향이 어색하면 ‘스틱 다시 맞추기’나 R을 누르고 다시 쥐세요.</li>
+      <li><b>연주 영상처럼 보려면</b> ‘가이드 숨기기’나 G를 누르세요. 잠시 후 버튼도 사라져요. 마우스를 움직이면 다시 나타납니다.</li>
+      <li><b>위에서 아래로 짧게 치세요.</b> 스틱 끝을 악기의 밝은 선 위로 들어 올린 뒤 아래로 통과시키세요. 연타할 때는 손을 다시 들어 주세요.</li>
+      <li><b>옮길 때는 옆으로 움직이세요.</b> 악기 사이에서 손을 수평으로 옮긴 뒤 원하는 위치에서 내리치세요. 두 손이 겹치면 잠시 타격이 멈춰요.</li>
+      <li><b>반응을 조절하세요.</b> 약한 타격을 놓치면 감도를 올리고 손을 옮길 때 소리가 나면 감도를 낮추세요. 소리가 늦을 때만 앞당기기를 조금씩 올려 보세요.</li>
+      <li><b>발로 킥을 쳐 보세요.</b> 발까지 보이게 하고 사용할 발을 선택하세요. 발바닥을 바닥에 붙이고 ‘준비’가 뜨면 뒤꿈치를 둔 채 발끝만 들었다 내리세요.</li>
+    </ol>
+    <p class="hint">카메라 없이도 악기 버튼과 A, S, D, F, 스페이스 키로 소리를 들을 수 있어요.</p>
+  </dialog>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>
