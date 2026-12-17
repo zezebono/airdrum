@@ -90,7 +90,9 @@ function rotation(base,basis,i,j) {
   }
   return Math.atan2(y,x);
 }
-const relativeAngle=(a,b)=>Math.acos(clamp((a.reduce((s,v,k)=>s+dot(v,b[k]),0)-1)/2,-1,1));
+// Compare rotation cosines directly on the camera path.
+const rotationCos=(a,b)=>(dot(a[0],b[0])+dot(a[1],b[1])+dot(a[2],b[2])-1)/2;
+const stableCos=Math.cos(.46),jumpCos=Math.cos(1.13);
 const median=xs=>xs.slice().sort((a,b)=>a-b)[Math.floor(xs.length/2)];
 export class Grip {
   constructor(){this.reset()}
@@ -118,7 +120,7 @@ export class Grip {
       const anchor=this.samples[0];
       if(anchor && (reacquired || dt>95 || Math.hypot(gx-anchor.gx,gy-anchor.gy)>29 ||
           !obs.closed))this.samples.length=0;
-      const stable=!this.samples.length || relativeAngle(anchor.basis,basis)<.46;
+      const stable=!this.samples.length || rotationCos(anchor.basis,basis)>stableCos;
       if(!stable || issue){
         if(t-this.samples.at(-1)?.t>85)this.samples.length=0;
         return {gx,gy,x:gx,y:gy,side:obs.side,progress:0,held:false,state:issue||'그대로 유지'};
@@ -133,6 +135,7 @@ export class Grip {
       this.depth=clamp(1.22+(range-.75)*.44,1.15,1.72);
       const center=basis.map((_,i)=>unit(mean(this.samples.map(s=>s.basis[i]))));
       this.rest={basis:center,gy:median(this.samples.map(s=>s.gy)),wrist:median(this.samples.map(s=>s.wrist)),
+        height:joints?.length===21?(joints[13][1]+joints[17][1])/2-gy:0,
         range,z:this.depth,sign:gx<W/2?1:-1};
       this.samples.length=0;justBound=true;
     }
@@ -148,7 +151,7 @@ export class Grip {
     const dy=prior?gy-prior.gy:0,dx=prior?gx-prior.gx:0;
     const down=r.wrist>15 && fold>.28 && pitch>.21 && dy>dt*.10 && Math.abs(dx)<dy+9;
     const consistent=!reacquired && Math.hypot(dx,dy)<dt*1.45+12;
-    const jump=!reacquired && relativeAngle(prior.basis,basis)>1.13 && !(down&&consistent);
+    const jump=!reacquired && rotationCos(prior.basis,basis)<jumpCos && !(down&&consistent);
     const bridge=skipped && down && consistent && Math.abs(dx)<38 && prior.side===obs.side;
     // Fast wrist bends should act on this frame. Steer the angular channels
     // separately, limiting isolated flips without delaying the tracked grip.
@@ -180,9 +183,13 @@ export class Grip {
     const vz=-swing*Math.cos(azimuth);
     const vx=swing*Math.sin(azimuth)+lateral*Math.max(0,up);
     const vy=-up;
-    const axis=unit([vx+(gx-W/2)*vz/F,vy+(gy-H/2)*vz/F,vz]);
+    const ax=vx+(gx-W/2)*vz/F,ay=vy+(gy-H/2)*vz/F;
+    const scale=1/Math.sqrt(ax*ax+ay*ay+vz*vz);
+    const axis=[ax*scale,ay*scale,vz*scale];
     const origin=lift(gx,gy,this.depth);
-    const [x,y]=project(add(origin,mul(axis,TIP)));
+    const pixels=F/(this.depth+axis[2]*TIP);
+    const x=W/2+(origin[0]+axis[0]*TIP)*pixels;
+    const y=H/2+(origin[1]+axis[1]*TIP)*pixels;
     return {gx,gy,x,y,origin,axis,side:obs.side,held:true,joints,
       gripSide:r.sign,resetStroke:justBound||jump||reacquired||(skipped&&!bridge),strokeOk:this.supported,
       depth:this.depth};
