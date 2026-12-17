@@ -94,7 +94,7 @@ class WristStroke {
     return (rise>=13 && open>.18) || open>.42 || rise>=26 ||
       (this.contactY-tipY>48 && tipY<y-30);
   }
-  step(obs,tip,rest,t,pads,result,{speed=340}={}){
+  step(obs,tip,rest,t,pads,result,{speed=340}={},physical){
     const {gx:x,gy:y,basis,joints}=obs;
     if(!rest || !(rest.wrist>15 && rest.height>8) || joints?.length!==21)return result;
     const path=this.path,prev=path.at(-1);
@@ -124,7 +124,7 @@ class WristStroke {
       this.struck=false;
       path.length=0;
     }
-    const point={x,y,fold,height,t,pad:pad?.id,tipY:tip.y,side:obs.side};
+    const point={x,y,fold,height,t,pad:pad?.id,tipY:tip.y,side:obs.side,px:physical?.x,py:physical?.y};
     path.push(point);
     if(this.struck)return {state:'복귀'};
 
@@ -137,7 +137,9 @@ class WristStroke {
     // A tip-only jump while the fist is still high is a common early hit.
     const direct=result.hit && (distance<=0 || (distance<=rest.wrist*.4 && tilt>.18 && fold>.28) ||
       (compact && distance<reach*.22));
-    if(!direct){
+    const arc=physical && this.arc(point,physical,pads,speed,reach,tilt);
+    if(arc)result={state:'타격',hit:arc};
+    else if(!direct){
       const bounce=t-this.lastHit<175 && this.bottom-y<20 && this.maxFold-fold<.6;
       const offscreen=x<0 || x>W || y<0 || y>H;
       const gripWindow=turned && pad && tip.y>=pad.y ? 145 : GAP;
@@ -155,6 +157,54 @@ class WristStroke {
     this.bottom=y;
     this.maxFold=fold;
     return result;
+  }
+  // The projected rigid tip may aim outside the line of the wrist. A
+  // measured downstroke takes precedence over the foreshortened cue.
+  arc({x,y,fold,height,t,px,py},pose,pads,speed,reach,tilt){
+    if(t-this.lastHit<155 || t-this.closed>GAP || pose.axis[2]>-.35)return;
+    if(x<0 || x>W || y<0 || y>H)return;
+    const pad=pads.find(p=>inside(px,p) && Math.abs(p.x-x)<p.r+.39*reach);
+    const short=this.shortStroke(pose,reach,speed,tilt,pads);
+    if(short)return short;
+    if(!pad || y<pad.y-.30*reach || y>pad.y+.1*reach)return;
+    if(py<pad.y-36)return;
+    let peak=0;
+    for(const q of this.path){
+      const dt=t-q.t,dy=y-q.y;
+      if(dt<14 || dt>125 || dy<9 || Math.abs(x-q.x)>Math.max(14,dy*.8))continue;
+      if(q.py>pad.y-45 || Math.abs(q.px-px)>Math.max(65,py-q.py))continue;
+      if((py-q.py)*1000/dt<speed || dy*1000/dt<speed*.55)continue;
+      if(fold-q.fold<.09 && q.height-height<.12 && py-q.py<dy+40)continue;
+      peak=Math.max(peak,(py-q.py)*1000/dt);
+    }
+    if(peak>0)return {id:pad.id,x:px,y:pad.y,at:t,velocity:clamp(peak/1800,.32,1),predicted:false};
+  }
+  shortStroke(pose,reach,speed,tilt,pads){
+    const {x,y,t,px,py,fold,height}=this.path.at(-1);
+    const sign=pose.gripSide;
+    if(fold<.25 || height>1)return;
+    // With a clear view of the forward swing, let the actual tip finish
+    // its arc. A dropout or a partial bend shortens the projected reach.
+    const clearance=t-this.gap<80 || pose.axis[2]>-.82 ? 36 : 103;
+    for(const p of pads){
+      const gap=p.y-y,dx=(x-p.x)*sign;
+      if(py>=p.y-clearance || gap<0 || dx< -p.r || dx>p.r+.31*reach)continue;
+      const outward=dx>p.r*.6;
+      if(gap>reach*(outward ? .25 : .26))continue;
+      if(outward){
+        if((px-x)*sign> -9)continue;
+      }else if(Math.abs(dx)>.48*p.r || Math.abs(px-p.x)>p.r+.31*reach)continue;
+      for(const q of this.path){
+        const dt=t-q.t,dy=y-q.y;
+        if(dt<18 || dt>142 || dy<16 || dy*1000/dt<speed*.80 || Math.abs(x-q.x)>Math.max(18,dy*.72))continue;
+        if(fold-q.fold<.1 && q.height-height<.16 && py-q.py<dy+12 && !(dy>35 && tilt>.4))continue;
+        if(outward && (x-q.x)*sign>9)continue;
+        if(!outward && dy<23)continue;
+        if(Math.abs(q.px-px)>reach*.75 && dt<55 && dy<32)continue;
+        return {id:p.id,x:clamp(px,p.x-p.r,p.x+p.r),y:p.y,at:t,
+          velocity:clamp(dy*1000/dt/850,.32,1),predicted:false,recovered:true};
+      }
+    }
   }
   recover({x,y,fold,height,t,tipY},prev,pad,tilt,reach,turned,speed){
     const dt=t-prev.t,gap=dt>50,longGap=dt>85;
@@ -203,10 +253,23 @@ export class Hands {
     const [a,b]=hands;
     const dist=(p,q)=>Math.hypot((p.gx??p.x)-(q.gx??q.x),(p.gy??p.y)-(q.gy??q.y));
     const overlap=b && dist(a,b)<38;
+    if(b && a.basis && b.basis && dist(a,b)<68){
+      // A tracker can report the same fist twice when the opposite one
+      // disappears. Keep a single observation only if both prior locations
+      // were well separated and the two candidates share one motion path.
+      const recent=this.tracks.map(s=>s.last).filter(p=>p && t-p.t<170);
+      if(recent.length===2 && dist(...recent)>185){
+        const near=recent.find(p=>dist(p,a)<94 && dist(p,b)<94);
+        if(near){
+          const keep=dist(near,b)<dist(near,a)?1:0;
+          const [tracked]=this.step([hands[keep]],t,pads,settings);
+          return hands.map((p,i)=>i===keep?tracked:{gx:p.gx,gy:p.gy,held:false,state:'겹침',progress:0});
+        }
+      }
+    }
     const cost=(pt,{last})=>{
       if(!last || t-last.t>1500)return 175;
-      const age=t-last.t;
-      return Math.min(dist(last,pt),age>GAP?115:400)+(pt.side!==last.side ? (age>GAP?125:55):0);
+      return Math.min(dist(last,pt),420)+(pt.side!==last.side ? 42 : 0);
     };
     let [l,r]=this.tracks;
     if (a && (b ? cost(a,r)+cost(b,l)<cost(a,l)+cost(b,r) : cost(a,r)<cost(a,l))) {
@@ -226,8 +289,9 @@ export class Hands {
       const tip=p.basis?slot.grip.update(p,t):p;
       if(tip.held===false || tip.resetStroke)slot.stick.reset();
       if(tip.held===false){slot.wrist.reset();return tip}
-      const result=slot.stick.step(tip,t,pads,settings);
-      const stroke=p.basis?slot.wrist.step(p,tip,slot.grip.rest,t,pads,result,settings):result;
+      const contact=tip.pulse??tip;
+      const result=slot.stick.step(contact,t,pads,settings);
+      const stroke=p.basis?slot.wrist.step(p,contact,slot.grip.rest,t,pads,result,settings,tip.pulse?tip:null):result;
       return {...tip,...stroke};
     });
   }

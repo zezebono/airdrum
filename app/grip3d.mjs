@@ -1,19 +1,8 @@
-// Camera space is mirrored, with +Y down and +Z away from the viewer.
-// Both the renderer and the hit detector use this same pinhole projection.
-export const W=960, H=540, F=830;
-export const TIP=0.279, BUTT=-0.127;
-export const clamp=(v,lo,hi)=>Math.min(hi,Math.max(lo,v));
-export const add=(a,b)=>a.map((v,i)=>v+b[i]);
-export const mul=(a,k)=>a.map(v=>v*k);
-export const sub=(a,b)=>a.map((v,i)=>v-b[i]);
-export const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
-export const cross=([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a];
+import {W,H,F,TIP,clamp,add,mul,sub,dot,cross,unit,project,lift,bindFist,trackFist} from './hand-frame.mjs';
+export {W,H,F,TIP,BUTT,clamp,add,mul,sub,dot,cross,unit,project,lift} from './hand-frame.mjs';
 const length=v=>Math.hypot(...v);
-export const unit=v=>mul(v,1/Math.max(1e-8,length(v)));
 const mix=(a,b,f)=>add(mul(a,1-f),mul(b,f));
 const distance=(a,b)=>length(sub(a,b));
-export const project=([x,y,z])=>[W/2+F*x/z,H/2+F*y/z];
-export const lift=(x,y,z)=>[(x-W/2)*z/F,(y-H/2)*z/F,z];
 const mean=v=>mul(v.reduce(add),1/v.length);
 
 // Base knuckles and wrist form a rigid frame even as individual fingers flex.
@@ -97,7 +86,7 @@ const median=xs=>xs.slice().sort((a,b)=>a-b)[Math.floor(xs.length/2)];
 export class Grip {
   constructor(){this.reset()}
   reset(){
-    this.rest=null;this.previous=this.lastSeen=null;
+    this.binding=null;this.rest=null;this.previous=this.lastSeen=null;
     this.samples=[];this.depth=null;this.flex=0;this.bank=0;this.yaw=0;this.swing=0;
     this.supported=false;this.missing=false;
   }
@@ -120,25 +109,43 @@ export class Grip {
       const anchor=this.samples[0];
       if(anchor && (reacquired || dt>95 || Math.hypot(gx-anchor.gx,gy-anchor.gy)>29 ||
           !obs.closed))this.samples.length=0;
-      const stable=!this.samples.length || rotationCos(anchor.basis,basis)>stableCos;
+      // Monocular depth often settles over the first few frames. Discard
+      // an outlying start without counting it towards the hold time. A
+      // sudden jump must still be rejected, not accepted as a new anchor.
+      const last=this.samples.at(-1);
+      if(!issue && last && rotationCos(last.basis,basis)>stableCos){
+        while(this.samples.length && rotationCos(this.samples[0].basis,basis)<=stableCos)this.samples.shift();
+      }
+      const stable=!this.samples.length || rotationCos(this.samples[0].basis,basis)>stableCos;
       if(!stable || issue){
         if(t-this.samples.at(-1)?.t>85)this.samples.length=0;
         return {gx,gy,x:gx,y:gy,side:obs.side,progress:0,held:false,state:issue||'그대로 유지'};
       }
-      this.samples.push({t,depth,gx,gy,basis,wrist});
+      this.samples.push({t,depth,gx,gy,basis,wrist,joints});
       const progress=this.samples.length?clamp((t-this.samples[0].t)/LOCK_MS,0,1):0;
       if(progress<1)return {gx,gy,x:gx,y:gy,side:obs.side,progress,held:false,
         state:issue||'그대로 유지'};
       const range=median(this.samples.map(p=>p.depth));
-      // Calibrate the *visual* scale once. MediaPipe's monocular range isn't
+      // Calibrate the virtual contact area once. MediaPipe's monocular range isn't
       // an absolute camera measurement, especially when knuckles are occluded.
       this.depth=clamp(1.22+(range-.75)*.44,1.15,1.72);
       const center=basis.map((_,i)=>unit(mean(this.samples.map(s=>s.basis[i]))));
       this.rest={basis:center,gy:median(this.samples.map(s=>s.gy)),wrist:median(this.samples.map(s=>s.wrist)),
         height:joints?.length===21?(joints[13][1]+joints[17][1])/2-gy:0,
         range,z:this.depth,sign:gx<W/2?1:-1};
+      this.binding=bindFist(this.samples,obs);
       this.samples.length=0;justBound=true;
     }
+    const pulse=this.contact(obs,prior,dt,justBound,reacquired,skipped,wrist);
+    // The contact classifier can anticipate a short air stroke. It has no
+    // authority over the 3D hand transform or over either end of the shaft.
+    if(!this.binding)return pulse;
+    const pose=trackFist(this.binding,obs,dt,justBound,reacquired);
+    return {...pose,side:obs.side,held:true,gripSide:this.rest.sign,
+      resetStroke:pulse.resetStroke,strokeOk:pulse.strokeOk,pulse};
+  }
+  contact(obs,prior,dt,justBound,reacquired,skipped,wrist){
+    const {basis,gx,gy,depth,joints}=obs;
     const r=this.rest,ms=clamp(dt,1,75);
     const badDepth=depth<=.541||depth>=2.449;
     const pitch=rotation(r.basis,basis,1,2);
@@ -174,9 +181,8 @@ export class Grip {
       // A lone downward orientation glitch cannot constitute a wrist hit.
       this.supported=(obs.closed || prior.closed) && (dy>=2 || (previous>.025 && this.swing>.025));
     }else{this.swing=0;this.supported=false}
-    // Exactly vertical at bind. Swing towards the lens in a bounded arc.
-    // Express tilt relative to the local viewing ray, so translating sideways
-    // alone doesn't lengthen the stick. The 3D mesh and hit point share this axis.
+    // Keep the previous 2D response curve for scoring short wrist flicks
+    // when the physical tip does not reach a drum in the camera image.
     const lateral=clamp(.32*this.bank-.34*this.yaw,-.34,.34);
     const azimuth=r.sign*.49+clamp(lateral,-.087,.087);
     const swing=Math.sin(this.flex),up=Math.cos(this.flex);

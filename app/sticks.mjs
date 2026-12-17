@@ -107,6 +107,17 @@ export function handMask(hand) {
   };
   const hull=[...half(rim),...half(rim.reverse())];
   if(hull.length>=3)polygon(hull);
+  // Keep the part embedded in the calibrated fist hidden even if the
+  // landmark model briefly straightens an occluded finger.
+  if(hand.fist){
+    const width=Math.hypot(...hand.fist[5].map((v,i)=>v-hand.fist[17][i]));
+    const end=add(hand.origin,mul(hand.axis,-Math.min(.068,.86*width)));
+    const [x,y]=project(end),a=Math.atan2(y-hand.gy,x-hand.gx);
+    const r=.009*F/Math.min(z,end[2]),u=r*Math.sin(a),v=r*Math.cos(a);
+    const surface=Math.min(z,end[2])-.014;
+    polygon([[hand.gx+u,hand.gy-v,surface],[x+u,y-v,surface],
+      [x-u,y+v,surface],[hand.gx-u,hand.gy+v,surface]]);
+  }
   const radius=[.021,.015,.012,.010,.008,.012,.010,.008,.007,.012,.010,.008,.007,
     .011,.009,.008,.007,.0085,.008,.0065,.006];
   for(let i=1;i<21;i++){
@@ -172,8 +183,8 @@ export function createSticks(canvas){
     gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
-    for(const {axis,origin:base} of hands){
-      const radial=unit(cross(axis,Math.abs(axis[1])<.98?[0,1,0]:[0,0,1]));
+    for(const {axis,origin:base,frame} of hands){
+      const radial=frame?.[0]??unit(cross(axis,Math.abs(axis[1])<.98?[0,1,0]:[0,0,1]));
       gl.uniform3fv(origin,base);
       gl.uniformMatrix3fv(rotation,false,[...axis,...radial,...cross(axis,radial)]);
       gl.drawArrays(gl.TRIANGLES,0,model.length/6);
