@@ -1,5 +1,5 @@
 import * as T from './three.mjs';
-import {F,TIP,BUTT,add,mul,sub,unit,dot,cross,clamp} from '../grip3d.mjs';
+import {F,TIP,BUTT,add,mul,clamp} from '../grip3d.mjs';
 import {planes} from './simulation.mjs';
 
 const point=([x,y,z])=>new T.Vector3(x,-y,-z);
@@ -11,7 +11,7 @@ const cube=new T.BoxGeometry();
 const ring=new T.TorusGeometry(1,.03,8,80);
 const mat=(color,roughness=.56,metalness=.02)=>new T.MeshStandardMaterial({color,roughness,metalness});
 const glow=color=>new T.MeshBasicMaterial({color});
-const skin=mat(0xd98d64),cheek=mat(0xc27256),lip=mat(0x85423a);
+const skin=mat(0xe1a17e,.76),cheek=mat(0xc27256),lip=mat(0x85423a);
 const hair=mat(0x231d28,.42),fringe=mat(0x312536,.39),ink=mat(0x100f1a);
 const lime=glow(0xc8fd70),white=glow(0xfff9ef);
 const black=mat(0x10121b),rubber=mat(0x1c2230),cloth=mat(0x273348,.8);
@@ -56,73 +56,77 @@ function lathe(g,outline,m){
   const material=m.clone();material.side=T.DoubleSide;
   return mesh(g,geometry,material);
 }
-// Two-link inverse kinematics. Keep both bone lengths and choose the solution
-// that bends the elbow out and back, away from the drum heads.
-export function elbow(shoulder,wrist,side){
-  const v=sub(wrist,shoulder),axis=unit(v);
-  const a=.343,b=.309,d=clamp(Math.hypot(...v),.04,a+b-.0001);
-  const reach=(a*a-b*b+d*d)/(2*d);
-  const pole=[-side*.68,.86,.45];
-  const normal=unit(cross(cross(axis,pole),axis));
-  return add(add(shoulder,mul(axis,reach)),mul(normal,Math.sqrt(Math.max(0,a*a-reach*reach))));
-}
+export {elbow} from './anatomy.mjs';
 
 function makeArm(g){
   const upper=segment(g,skin,.84),sleeve=segment(g,cloth,.93);
   const stripe=segment(g,lime,.98),hem=segment(g,seam);
-  const fore=segment(g,skin,.64),band=segment(g,black,.96),edge=segment(g,lime);
+  const fore=segment(g,skin,.64),deltoid=ball(g,[0,0,0],1,cloth),biceps=ball(g,[0,0,0],1,skin),muscle=ball(g,[0,0,0],1,skin);
+  const band=segment(g,black,.96),edge=segment(g,lime);
   const cap=ball(g,[0,0,0],.082,cloth),bend=ball(g,[0,0,0],.05,skin);
   const wrist=ball(g,[0,0,0],.036,skin);
-  const palm=segment(g,skin,1.12);
+  const palm=ball(g,[0,0,0],1,skin);
+  const thumbPad=ball(g,[0,0,0],1,skin);
+  const nail=ball(g,[0,0,0],1,mat(0xefbd9f));
   const bones=[];
   for(let j=1;j<21;j++){
-    const r=[.0145,.013,.011,.010][(j-1)%4]*(j<5?1.24:j>16?.94:1.11);
+    const r=[.015,.0125,.0115,.010][(j-1)%4]*(j<5?1.28:j>16?.91:1.02);
     bones.push({i:j%4===1?0:j-1,j,r,line:segment(g,skin),joint:ball(g,[0,0,0],r,skin)});
   }
   const stick=group(g);
   lathe(stick,[[BUTT,.001],[-.123,.0074],[.15,.0074],[.22,.0056],[.256,.0036],
     [.262,.0069],[.269,.0069],[.276,.004],[TIP,0]].map(([y,x])=>[-y,x]),maple);
   for(const u of [.062,.069,-.111])disc(stick,[0,-u,0],.00765,.003,trim);
-  return (shoulder,{sign,joints:js,base,axis},bare)=>{
+  return ({shoulder,elbow:e,joints:js,base,axis,frame},bare)=>{
     stick.visible=!bare;
-    const w=js[0],e=elbow(shoulder,w,sign);
+    const w=js[0];
     cap.position.copy(point(shoulder));bend.position.copy(point(e));wrist.position.copy(point(w));
     upper(shoulder,e,.060);sleeve(shoulder,mix(shoulder,e,.62),.085);
     stripe(mix(shoulder,e,.535),mix(shoulder,e,.566),.081);
     hem(mix(shoulder,e,.59),mix(shoulder,e,.627),.080);
-    fore(e,w,.054);
+    // Taper the flexor mass toward the wrist and roll the cuff with the arm.
+    const volume=(mesh,a,b,r)=>{align(mesh,a,b,r);mesh.scale.y*=.52};
+    volume(deltoid,mix(shoulder,e,-.22),mix(shoulder,e,.35),.091);
+    volume(biceps,mix(shoulder,e,.28),mix(shoulder,e,.97),.062);
+    fore(e,w,.053);
+    volume(muscle,mix(e,w,-.04),mix(e,w,.79),.057);
     band(mix(e,w,.76),mix(e,w,.90),.043);
     edge(mix(e,w,.84),mix(e,w,.865),.0435);
-    palm(w,mix(js[9],js[13],.5),.034);
+    volume(palm,mix(w,js[9],-.20),mix(w,mix(js[9],js[13],.5),1.18),.035);
+    volume(thumbPad,mix(js[1],w,.28),js[2],.024);
+    const offset=mul(frame[0],.012*Math.sign(shoulder[0])*-1);
+    volume(nail,add(mix(js[3],js[4],.28),offset),add(js[4],offset),.005);
     for(const {i,j,r,line,joint} of bones){
       joint.position.copy(point(js[j]));line(js[i],js[j],r);
     }
-    stick.position.copy(point(base));stick.quaternion.setFromUnitVectors(Y,point(axis).normalize());
+    stick.position.copy(point(base));
+    stick.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(
+      point(frame[0]),point(axis),point(mul(frame[2],-1))));
   };
 }
 function face(g){
-  const head=group(g);
+  const head=group(g);head.scale.set(.71,.80,.79);
   ball(head,[0,-.015,0],[.143,.157,.138],skin);
   ball(head,[0,.041,-.01],[.125,.117,.121],skin);
   ball(head,[0,.04,-.128],[.019,.016,.016],skin);
   ball(head,[0,.054,-.135],[.011,.004,.004],cheek);
   const eyes=[];
   for(const side of [-1,1]){
-    const x=side*.055;
+    const x=side*.049;
     ball(head,[side*.132,.022,.005],[.026,.04,.021],cheek);
     const eye=group(head,[x,.013,-.123]);
     eye.rotation.y=side*.30;eyes.push(eye);
-    ball(eye,[0,0,0],[.023,.015,.009],ink);
-    ball(eye,[-.006,-.005,-.009],.0046,white);
+    ball(eye,[0,0,0],[.019,.009,.007],ink);
+    ball(eye,[-.006,-.003,-.007],.003,white);
     const brow=ball(head,[x,-.021,-.128],[.031,.006,.007],hair);
     brow.rotation.z=side*.18;
-    ball(head,[side*.077,.043,-.111],[.019,.008,.005],cheek).rotation.y=side*.42;
+
     const cup=group(head,[.155*side,.003,0]);
     ball(cup,[0,0,0],[.037,.07,.063],rubber);
     ball(cup,[side*.022,0,0],[.026,.063,.059],black);
     ball(cup,[side*.029,0,0],[.025,.054,.050],lime);
     ball(cup,[side*.04,0,0],[.018,.044,.043],rubber);
-    ball(cup,[side*.055,0,0],[.006,.02,.02],seam);
+    ball(cup,[side*.049,0,0],[.006,.02,.02],seam);
   }
   for(let i=-5;i<5;i++){
     const smile=v=>[v*.005,.085-.00028*v*v,-.122+.0001*v*v];
@@ -153,12 +157,12 @@ function drummer(scene){
     rod(seat,[0,.18,0],[.18*Math.cos(a),.31,.18*Math.sin(a)],.013,chrome);
   }
   const body=group(scene);
-  const shirt=lathe(body,[[-.19,.103],[-.167,.178],[-.114,.250],[-.061,.251],
-    [.084,.206],[.203,.188],[.296,.199],[.30,.17]],cloth);
+  const shirt=lathe(body,[[-.19,.084],[-.167,.142],[-.125,.228],[-.05,.239],
+    [.084,.196],[.203,.165],[.306,.181],[.36,.17]],cloth);
   shirt.scale.z=.64;
-  disc(body,[0,-.20,0],.084,.13,skin);
-  const collar=disc(body,[0,-.19,0],.114,.034,black);collar.scale.z*=.94;
-  hoop(body,[0,-.20,0],.112,lime).scale.y*=.85;
+  disc(body,[0,-.193,0],.063,.12,skin);
+  const collar=disc(body,[0,-.19,0],.089,.019,black);collar.scale.z*=.94;
+  hoop(body,[0,-.20,0],.088,lime).scale.y*=.85;
   for(let i=0;i<3;i++){
     const stripe=box(body,[-.038+i*.037,.011+i*.004,-.161],[.021,.087-i*.009,.006],lime);
     stripe.rotation.z=-.43;
@@ -176,11 +180,10 @@ function drummer(scene){
     box(shoe,[0,.035,-.062],[.125,.013,.24],darkSteel);
   }
   return (pose,t,beat,bare)=>{
-    const sway=.032*Math.sin(beat*.25);
-    const origin=[sway,.016+.008*Math.sin(beat),1.941+.024*Math.cos(beat*.5)];
+    const origin=pose.body,sway=origin[0];
     body.position.copy(point(origin));
-    animateHead(add(origin,[sway*.48,-.335+.011*Math.sin(beat),-.042]),beat,t);
-    arms.forEach((move,i)=>move(add(origin,[i?.22:-.22,-.11,0]),pose.arms[i],bare));
+    animateHead(add(origin,[sway*.48,-.301+.011*Math.sin(beat),-.042]),beat,t);
+    arms.forEach((move,i)=>move(pose.arms[i],bare));
     foot.rotation.x=-pose.lift*.30;
   };
 }
@@ -280,10 +283,16 @@ export function createScene(canvas){
     return [(v.x+1)*480,(1-v.y)*270];
   };
   return {project,draw(song,pose,t,angle=0,bare=false){
-    const target=[0,.115*angle,1.64];
-    const rad=angle*1.11,dist=1.64+.65*angle;
-    camera.position.copy(point([Math.sin(rad)*dist,-angle*.46,1.64-dist*Math.cos(rad)]));
-    camera.lookAt(point(target));
+    if(angle>=2){
+      const arm=pose.arms[angle-2];
+      const focus=add(arm.base,mul(arm.axis,.06));
+      camera.position.copy(point(add(focus,[-arm.sign*.71,-.49,-.22])));
+      camera.lookAt(point(focus));
+    }else{
+      const rad=angle*1.11,dist=1.64+.65*angle;
+      camera.position.copy(point([Math.sin(rad)*dist,-angle*.46,1.64-dist*Math.cos(rad)]));
+      camera.lookAt(point([0,.115*angle,1.64]));
+    }
     instruments.visible=!bare;
     player(pose,t,(t-1040)*Math.PI/song.step,bare);
     const since=id=>t-(song.truth.findLast(n=>n.at<=t&&n.id===id)?.at??-1000);

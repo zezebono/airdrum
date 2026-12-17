@@ -1,7 +1,7 @@
 import {Drums} from '../sound.mjs';
 import {project,add,mul,BUTT,TIP} from '../grip3d.mjs';
 import {kit} from '../motion.mjs';
-import {pattern,pose,simulate,compare,stats,recorder,planes} from './simulation.mjs';
+import {pattern,pose,simulate,compare,stats,recorder,planes,stickErrors} from './simulation.mjs';
 import {createScene} from './drummer.mjs';
 
 const el=id=>document.getElementById(id);
@@ -46,9 +46,48 @@ function line(a,b,color,w,dashes=[]){
 function circle(x,y,r,color){
   c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.lineWidth=2.4;c.strokeStyle=color;c.stroke();
 }
+const axes=['shoulder','elbow','flex','deviation','twist'];
+const jointCells=['왼팔','오른팔'].map(label=>{
+  const row=el('jointValues').insertRow();
+  row.insertCell().textContent=label;
+  return axes.map(()=>row.insertCell());
+});
+function drawJoints(body,angle){
+  el('joints').hidden=!el('bones').checked;
+  if(el('joints').hidden)return;
+  for(const [k,arm] of body.arms.entries()){
+    axes.forEach((key,i)=>{
+      const value=Math.round(arm.angles[key]*180/Math.PI)+'°';
+      const cell=jointCells[k][i];
+      if(cell.textContent!==value)cell.textContent=value;
+    });
+    const close=angle>=2;
+    if(close && angle!==k+2)continue;
+    const color='#d4ff8c',dark='#091317bc';
+    const link=(p,q,w)=>{
+      line(p,q,dark,w+2.3);line(p,q,color,w);
+    };
+    const node=(p,r)=>{
+      c.fillStyle=dark;c.beginPath();c.arc(...p,r,0,2*Math.PI);c.fill();
+      circle(...p,r,color);
+    };
+    const [shoulder,elbow]=[arm.shoulder,arm.elbow].map(screen);
+    const hand=arm.joints.map(screen);
+    link(shoulder,elbow,2.6);link(elbow,hand[0],2.6);
+    if(close){
+      for(let i=1;i<21;i++)link(hand[i%4===1?0:i-1],hand[i],1.3);
+      for(const p of hand.slice(1))node(p,2.7);
+    }else link(hand[0],hand[9],1.7);
+    for(const p of [shoulder,elbow,hand[0]])node(p,close?7:5);
+  }
+}
 function draw(t){
-  const body=pose(song,t),choice=el('modelChoice').value;
-  view?.draw(song,body,t,+el('angle').value);
+  const choice=el('modelChoice').value,angle=+el('angle').value;
+  const frame=run.frames.findLast(f=>f.t<=t);
+  // Compare two poses at the same instant, including when seeking slowly.
+  const time=choice==='none'||!frame?t:frame.t;
+  const body=pose(song,time);
+  view?.draw(song,body,time,angle);
   c.clearRect(0,0,960,540);
   if(!view){
     for(const p of planes)line([p.x-p.r,p.y],[p.x+p.r,p.y],p.color,5);
@@ -57,11 +96,11 @@ function draw(t){
       line(screen(add(a.base,mul(a.axis,BUTT))),screen(a.tip),'#ffdaac',8);
     }
   }
-  const frame=run.frames.findLast(f=>f.t<=t);
+  drawJoints(body,angle);
   if(choice!=='none' && frame){
     const color=ink[choice];
     for(const p of frame[choice]){
-      if(!p.held)continue;
+      if(!p.held || (angle>=2 && p.side!==body.arms[angle-2].side))continue;
       const start=screen(add(p.origin,mul(p.axis,BUTT)));
       const end=screen(add(p.origin,mul(p.axis,TIP)));
       line(start,end,'#041723a0',5,[8,6]);line(start,end,color,2.7,[8,6]);
@@ -88,7 +127,7 @@ function timeline(){
   for(const [i,key] of ['ref','current','original'].entries()){
     const y=12+i*64;
     chart.fillStyle=['#ffdaac',ink.current,ink.original][i];
-    chart.font='600 26px sans-serif';chart.fillText(['기준','수직 그립','이전 그립'][i],0,y+29);
+    chart.font='600 26px sans-serif';chart.fillText(['기준','고정 그립','이전 그립'][i],0,y+29);
     chart.fillStyle='#262e36';chart.fillRect(164,y,w-180,40);
     for(let j=0;j<32;j++){
       chart.fillStyle=j%4?'#36414c':'#546273';
@@ -146,7 +185,7 @@ async function start(){
     }
   }finally{pending=false}
 }
-function table(a,b){
+function table(a,b,angles){
   const table=document.createElement('table');
   function row(values,tag='td'){
     const tr=table.insertRow();
@@ -154,12 +193,17 @@ function table(a,b){
       const cell=document.createElement(tag);cell.textContent=text;tr.appendChild(cell);
     }
   }
-  row(['','수직 그립','이전 그립'],'th');
+  row(['','고정 그립','이전 그립'],'th');
   const both=(label,get)=>row([label,get(a),get(b)]);
   both('일치',s=>s.ok+' / '+s.total);
   both('누락 · 오인 · 추가',s=>[s.miss,s.wrong,s.extra].join(' · '));
-  both('평균 오차',s=>ms(s.mae));
-  both('95% 오차',s=>ms(s.p95));
+  both('평균 시간 오차',s=>ms(s.mae));
+  both('95% 시간 오차',s=>ms(s.p95));
+  if(angles){
+    const data=[angles.current,angles.original];
+    row(['평균 각도 오차',...data.map(d=>d.count?d.mean.toFixed(1)+'°':'—')]);
+    row(['추적한 손',...data.map(d=>d.count+' / '+d.total)]);
+  }
   return table;
 }
 function showErrors(){
@@ -167,7 +211,7 @@ function showErrors(){
   const rows=results[key].filter(p=>p.kind!=='ok');
   el('estimated').hidden=el('modelChoice').value==='none';
   el('estimated').style.setProperty('--compare',ink[key]);
-  el('errorTitle').textContent=(key==='current'?'수직 그립':'이전 그립')+' 판정 차이 '+rows.length+'건';
+  el('errorTitle').textContent=(key==='current'?'고정 그립':'이전 그립')+' 판정 차이 '+rows.length+'건';
   el('misses').replaceChildren();
   for(const r of rows){
     const b=document.createElement('button');
@@ -183,9 +227,10 @@ function apply(input,video=false){
   const rows=key=>compare(truth,run.events[key]);
   results={truth,current:rows('current'),original:rows('original')};
   el('scope').textContent=video?'3D 영상 · 손만':'모의 관절 · 손과 킥';
-  el('scores').replaceChildren(table(stats(results.current),stats(results.original)));
-  el('scoreNote').textContent=video?'영상에서 찾은 손으로만 판정합니다. 발은 제외했습니다.':
-    '양손 21개씩의 관절 좌표와 발 동작을 입력합니다. 영상 인식 성능은 아래에서 따로 확인하세요.';
+  el('scores').replaceChildren(table(stats(results.current),stats(results.original),stickErrors(song,run.frames)));
+  el('scoreNote').textContent=(video?'영상에서 찾은 손만 판정합니다. 발은 제외했어요. ':
+    '양손 관절 21개씩과 발 동작을 입력합니다. 영상 인식은 아래에서 따로 검사하세요. ')+
+    '각도는 그립이 연결된 손만 비교해요. 매 프레임 양손을 따로 셉니다.';
   el('restore').hidden=!video;
   el('noise').disabled=video;
   el('batch').disabled=video;
@@ -212,7 +257,7 @@ el('restore').onclick=refresh;
 for(const key of ['bpm','fps','noise'])el(key).onchange=refresh;
 el('seek').oninput=e=>seek(+e.target.value);
 el('modelChoice').onchange=()=>{showErrors();seek(cursor)};
-el('angle').onchange=()=>draw(cursor);
+el('angle').onchange=el('bones').onchange=()=>draw(cursor);
 el('chart').onclick=e=>{
   if(testing)return;
   const rect=e.target.getBoundingClientRect();
@@ -224,7 +269,7 @@ window.addEventListener('pagehide',()=>{pause();abortVision?.()});
 function busy(on){
   testing=on;
   if(on)pause();
-  for(const key of ['seek','new','bpm','fps','noise','rewind','play','angle','batch','modelChoice','restore','source']){
+  for(const key of ['seek','new','bpm','fps','noise','rewind','play','angle','bones','batch','modelChoice','restore','source','delegate']){
     el(key).disabled=on || (videoMode&&['batch','noise'].includes(key)) || (!view&&key==='angle');
   }
 }
@@ -264,11 +309,25 @@ async function vision(){
     worker.postMessage(data,transfer);
   });
   try{
-    worker=new Worker(new URL('../tracker.mjs',import.meta.url),{type:'module'});
-    await send({init:'hand',delegate:'CPU'});
+    // Match the live camera's GPU-first tracker with a CPU fallback.
+    let delegate=el('delegate').value;
+    const init=()=>{
+      worker=new Worker(new URL('../tracker.mjs',import.meta.url),{type:'module'});
+      return send({init:'hand',delegate});
+    };
+    try{await init()}catch(error){
+      if(stop || delegate==='CPU')throw error;
+      worker?.terminate();
+      delegate='CPU';await init();
+    }
     for(let i=0;i*1000/fps<=song.duration;i++){
       const t=i*1000/fps;
-      view.draw(song,pose(song,t),t,0,bare);
+      const body=pose(song,t);
+      view.draw(song,body,t,0,bare);
+      if(i%6===0){
+        c.clearRect(0,0,960,540);
+        drawJoints(body,0);
+      }
       ctx.drawImage(el('model'),0,0,960,540);
       const frame=await createImageBitmap(input);
       if(stop){frame.close();throw new Error('cancel')}
@@ -283,12 +342,12 @@ async function vision(){
       if(data.hands.length>0)found++;
       if(data.hands.length===2)paired++;
       if(frames.frames.at(-1).current.some(p=>p.held))held++;
-      if(i%6===0)status.textContent='정면 영상 분석 중 · '+Math.round(t/song.duration*100)+'%';
+      if(i%6===0)status.textContent=delegate+' 정면 영상 분석 중 · '+Math.round(t/song.duration*100)+'%';
     }
     const count=frames.frames.length;
     apply(frames,true);
-    status.textContent=(bare?'맨손':'악기 포함')+' '+count+'프레임 중 손 검출 '+found+' · 양손 '+paired+
-      ' · 수직 그립 연결 '+held+'. 왼쪽과 오른쪽 검출은 각각 '+coverage.join(', ')+
+    status.textContent=delegate+' · '+(bare?'맨손':'악기 포함')+' '+count+'프레임 중 손 검출 '+found+' · 양손 '+paired+
+      ' · 고정 그립 연결 '+held+'. 왼쪽과 오른쪽 검출은 각각 '+coverage.join(', ')+
       '프레임, 연결은 '+connected.join(', ')+'프레임입니다. 실제 사람의 검출률과 다를 수 있어요.';
   }catch(error){
     if(!stop)console.warn(error);

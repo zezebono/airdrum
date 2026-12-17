@@ -24,10 +24,11 @@
             <span class="take" id="take"></span>
             <select id="angle" aria-label="카메라 각도">
               <option value="0">정면</option><option value=".52">대각선</option><option value="1">측면</option>
+              <option value="2">왼손 확대</option><option value="3">오른손 확대</option>
             </select>
           </div>
           <div id="fallback" hidden>이 브라우저에서 WebGL을 사용할 수 없어 관절과 스틱 궤적만 표시합니다.</div>
-          <div class="legend"><span>실제 동작</span><span id="estimated">인식 스틱</span></div>
+          <div class="legend"><span>기준 스틱</span><span id="estimated">인식 스틱</span></div>
         </div>
         <div class="transport">
           <button id="play" class="primary">▶ 연주</button>
@@ -37,14 +38,22 @@
           <select id="rate" aria-label="재생 속도"><option value="1">1×</option><option value=".5">0.5×</option><option value=".25">0.25×</option></select>
         </div>
         <div class="toolbar">
-          <label>비교선<select id="modelChoice"><option value="current">수직 그립</option><option value="original">이전 그립</option><option value="none">끄기</option></select></label>
-          <label>소리<select id="audio"><option value="ref">기준 연주</option><option value="current">수직 그립</option><option value="original">이전 그립</option><option value="mute">음소거</option></select></label>
-          <label class="loop"><input type="checkbox" id="loop"> 반복</label>
+          <label>비교선<select id="modelChoice"><option value="current">고정 그립</option><option value="original">이전 그립</option><option value="none">끄기</option></select></label>
+          <label>소리<select id="audio"><option value="ref">기준 연주</option><option value="current">고정 그립</option><option value="original">이전 그립</option><option value="mute">음소거</option></select></label>
+          <label class="loop"><input type="checkbox" id="bones" checked> 관절 보기</label>
+          <label><input type="checkbox" id="loop"> 반복</label>
+        </div>
+        <div id="joints">
+          <table aria-label="가상 드러머의 관절 각도">
+            <thead><tr><th>관절</th><th>어깨</th><th>팔꿈치</th><th>손목 굽힘</th><th>손목 편위</th><th>전완 회전</th></tr></thead>
+            <tbody id="jointValues"></tbody>
+          </table>
+          <p class="hint">가상 드러머의 각도입니다. 자유 연주에서는 손목과 손가락 관절로 주먹 방향을 추정해요.</p>
         </div>
       </section>
       <section class="panel timeline">
         <div class="row"><h2>타격 비교</h2><span id="detail">표시를 누르면 해당 순간으로 이동해요</span></div>
-        <canvas id="chart" width="1860" height="192" tabindex="0" aria-label="기준, 수직 그립, 이전 그립의 타격 시각 비교"></canvas>
+        <canvas id="chart" width="1860" height="192" tabindex="0" aria-label="기준, 고정 그립, 이전 그립의 타격 시각 비교"></canvas>
         <div class="key"><span>일치</span><span>누락</span><span>다른 악기</span><span>추가 타격</span></div>
         <details id="errors"><summary id="errorTitle"></summary><div id="misses"></div></details>
       </section>
@@ -68,6 +77,7 @@
         <h2>3D 영상으로 검사</h2>
         <p class="hint">가상 인물의 정면 영상을 실제 손 인식기에 넣습니다. 카메라는 켜지지 않아요.</p>
         <label class="source">입력 영상<select id="source"><option value="bare">맨손만</option><option value="kit">스틱과 악기 포함</option></select></label>
+        <label class="source">손 인식기<select id="delegate"><option value="GPU">자동 · GPU 우선</option><option value="CPU">CPU</option></select></label>
         <button id="vision" class="wide">영상 인식 검사</button>
         <div id="videoStatus" role="status"></div>
         <button id="restore" hidden>관절 입력으로 돌아가기</button>

@@ -1,12 +1,11 @@
 // Independent choreography in camera space (metres). No kit IDs, contact
 // times, stick transforms or scores pass into the tracking algorithms.
-import {add,sub,mul,unit,project,lift,clamp,observeHand,TIP,GUIDE_X,GUIDE_Y} from '../grip3d.mjs';
+import {sub,dot,project,lift,clamp,observeHand,F} from '../grip3d.mjs';
 import {Hands,Pedal,makePads} from '../motion.mjs';
+import {arm,contact,torso} from './anatomy.mjs';
 import {Grip as OriginalGrip} from './baseline.mjs';
 
-export const planes=makePads().map(p=>({...p,center:lift(p.x,p.y,1.34),radius:p.r*1.34/830}));
-const ease=u=>{u=clamp(u,0,1);return u*u*(3-2*u)};
-const lerp=(a,b,t)=>add(mul(a,1-t),mul(b,t));
+export const planes=makePads().map(p=>({...p,center:lift(p.x,p.y,1.34),radius:p.r*1.34/F}));
 function random(seed){
   let state=seed>>>0;
   return ()=>{state=(Math.imul(1664525,state)+1013904223)>>>0;return state/4294967296};
@@ -15,22 +14,6 @@ function turn([x,y,z],pitch,roll){
   const c=Math.cos(pitch),s=Math.sin(pitch),a=Math.cos(roll),b=Math.sin(roll);
   const down=y*c-z*s;
   return [x*a-down*b,x*b+down*a,z*c+y*s];
-}
-// Wrist, thumb, then four curled fingers (MCP, PIP, DIP, tip). Metres
-// relative to the web of the thumb. Mirror the whole rig for the other arm.
-const fist=[[0,.060,.078],[.018,.039,.049],[.036,.004,.022],[.027,-.017,.007],[.015,-.030,-.008]];
-for(let n=0;n<4;n++){
-  const y=.006+.021*n;
-  fist.push([-.035,y,.024],[-.031,y-.008,-.013],[-.008,y-.009,-.027],[.013,y+.005,-.012]);
-}
-function contact(pad,sign,rand){
-  const outer=pad.id==='hat'||pad.id==='crash';
-  const tip=add(pad.center,[sign*(outer?.063:.012)+(rand()-.5)*.048,0,(rand()-.5)*.035]);
-  // The stick touches a real horizontal surface at the specified instant.
-  // Vary the angle, throw, wrist contribution and contact point independently.
-  const axis=unit([sign*((outer?.188:.157)+.032*rand()),.011+.037*rand(),-.21]);
-  const base=sub(tip,mul(axis,TIP));
-  return {base,axis,raise:.045+.055*rand(),bend:.69+rand()*.19,roll:sign*(.14+.16*rand())};
 }
 export function pattern(seed=2701,bpm=108){
   const rand=random(seed),step=30000/bpm;
@@ -55,42 +38,12 @@ export function pattern(seed=2701,bpm=108){
   return {seed,bpm,step,arms,kicks,truth:truth.sort((a,b)=>a.at-b.at),duration:1040+32*step+480};
 }
 
-function arm(notes,t,k){
-  const sign=k?-1:1,side=k?'Right':'Left';
-  const home=lift(k?960-GUIDE_X:GUIDE_X,GUIDE_Y,1.57);
-  const i=notes.findIndex(n=>n.at>t);
-  const prev=notes[i<0?notes.length-1:i-1],next=notes[i];
-  const before=prev?.at??550,after=next?.at??(before+510);
-  const travel=ease((t-before-42)/(after-before-96));
-  const high=note=>note?add(note.base,[0,-note.raise,.054]):home;
-  // Split the available interval in proportion to the swing and rebound.
-  // At higher tempos both arcs finish at zero before the other begins.
-  const gap=after-before,scale=Math.min(1,gap/263);
-  const near=!prev?next:(!next||t-before<gap*119/263?prev:next);
-  const dt=t-near.at;
-  // Acceleration into the head, fast rebound, then a raised lateral transfer.
-  const span=(dt<0?144:119)*scale;
-  const u=clamp(1-Math.abs(dt)/span,0,1);
-  const strike=u*u*(2-u);
-  const p=lerp(high(prev),high(next),travel);
-  const base=add(p,mul([0,near.raise,-.054],strike));
-  const ready=ease((t-550)/325)*(next?1:1-travel);
-  const rest=unit([sign*.25*ready,-1,-.55*ready]);
-  const axis=unit(lerp(rest,near.axis,strike));
-  const pitch=ready*.18+(near.bend-.18)*strike,roll=near.roll*strike;
-  const joints=fist.map(([x,y,z],index)=>{
-    // Fingers extend at the bottom of the swing as the shaft rotates
-    // about the fulcrum. Keep the index and thumb on the shaft.
-    const wrap=index>=9?strike*(y-.005):0;
-    return add(base,turn(mul([sign*(x-.45*wrap),y+.009-.18*wrap,z+.45*wrap],1.14),pitch,roll));
-  });
-  return {side,sign,base,axis,joints,tip:add(base,mul(axis,TIP))};
-}
 export function pose(song,t){
   const next=song.kicks.find(beat=>beat>=t);
   const dt=next-t;
   const lift=dt>0&&dt<207?Math.sin(Math.PI*dt/207):0;
-  return {arms:song.arms.map((a,k)=>arm(a,t,k)),lift};
+  const body=torso(song,t);
+  return {body,arms:song.arms.map((a,k)=>arm(a,t,k,body)),lift};
 }
 
 function sample(arm,noise,rand){
@@ -139,6 +92,27 @@ export function simulate(song,{fps=30,noise=1}={}){
     run.step(observations,t,body.lift);
   }
   return run;
+}
+// Score axes against the independent pose at the measurement timestamp.
+// Count each hand at most once. Missing grips are not zero-error samples.
+export function stickErrors(song,frames){
+  const samples={current:[],original:[]};
+  for(const frame of frames){
+    const {arms}=pose(song,frame.t);
+    for(const key of ['current','original']){
+      for(const arm of arms){
+        const p=frame[key].find(p=>p.held && p.side===arm.side);
+        if(p)samples[key].push(Math.acos(clamp(dot(arm.axis,p.axis),-1,1))*180/Math.PI);
+      }
+    }
+  }
+  function summarize(errors){
+    errors.sort((a,b)=>a-b);
+    const n=errors.length;
+    return {count:n,total:2*frames.length,
+      mean:n?errors.reduce((s,x)=>s+x,0)/n:null,p95:n?errors[Math.ceil(n*.95)-1]:null};
+  }
+  return {current:summarize(samples.current),original:summarize(samples.original)};
 }
 // Match one-to-one, by side and time, irrespective of predicted instrument.
 // Use the actual available sample time for trigger error, not interpolated at.

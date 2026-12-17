@@ -42,7 +42,7 @@ td,th{text-align:right;padding:6px 1px}
 th:first-child,td:first-child{text-align:left;color:#bec5cc}
 th{font-weight:600;border-bottom:1px solid var(--edge)}
 td:nth-child(2),th:nth-child(2){color:var(--lime);font-weight:600}
-tr:first-child td:nth-child(2){font-size:20px}
+.results tr:first-child td:nth-child(2){font-size:20px}
 .wide,#restore{width:100%;margin-top:12px;font-size:14px}
 .source{margin-top:12px;font-size:13px}
 #summary:not(:empty),#videoStatus:not(:empty){margin-top:12px;color:#c6e6e8;font-size:13px;word-break:keep-all}
@@ -60,4 +60,18 @@ tr:first-child td:nth-child(2){font-size:20px}
   .key{gap:10px}.key span,#detail{font-size:10px}
   #chart{height:80px;object-fit:fill}
   .loop{margin-left:0}
+}
+.toolbar input{accent-color:var(--lime)}
+#joints{padding:0 19px 14px;border-top:1px solid var(--edge);background:#0c10145c}
+#joints table{margin:6px 0;table-layout:fixed;font-size:13px}
+#joints th{color:#95a1ad;font-weight:500}
+#joints td{color:#edf2f7;font-weight:500}
+#joints td:first-child{color:var(--lime)}
+#joints th:first-child{width:11%}
+#joints .hint{font-size:12px;margin:4px 0 0;word-break:keep-all}
+@media(max-width:540px){
+  #joints{padding:0 10px 10px}
+  #joints table,#joints .hint{font-size:10px}
+  #joints th{word-break:keep-all}
+  .toolbar{column-gap:12px}
 }
