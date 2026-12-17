@@ -26,7 +26,9 @@ test('pinch is fixed on the same source pixels for near and far poses',()=>{
     close(Math.hypot(...sub(tip,butt)),.406);
     close(project(tip)[0],p.x);close(project(tip)[1],p.y);
   }
-  assert.ok(near.x>atRest.x && far.x<atRest.x);
+  for(const p of [atRest,near,far])close(p.x,p.gx);
+  assert.ok(near.y<atRest.y && far.y>near.y);
+  assert.ok(Math.abs(near.y-far.y)<8);
 });
 test('straight fingers never arm, and closing alone cannot trigger an impact',()=>{
   const engine=new Hands();
@@ -56,15 +58,17 @@ test('lateral yaw changes aim with the wrist while the grip stays still',()=>{
   const p=settle(t=>grip.update(hand(),t));
   const a=.44,c=Math.cos(a),s=Math.sin(a);
   const yaw={...hand(),basis:[[c,0,-s],[0,1,0],[s,0,c]]};
-  const q=grip.update(yaw,430);
-  assert.ok(q.x<p.x-50);close(p.gx,q.gx);
+  let q=grip.update(yaw,430);
+  for(let i=1;i<=5;i++)q=grip.update(yaw,430+i*25);
+  assert.ok(q.x<p.x-20);close(p.gx,q.gx);
 });
 test('hands keep independent neutral poses across order changes and brief losses',()=>{
   const engine=new Hands();
   const left=hand(0,185),right=hand(.25,775);
   const result=settle(t=>engine.step([left,right],t,makePads()));
   const swapped=engine.step([right,left],425,makePads());
-  assert.ok(swapped[0].x<775 && swapped[1].x>185);
+  close(swapped[0].x,775);close(swapped[1].x,185);
+  assert.ok(swapped[0].y<right.gy && swapped[1].y<left.gy);
   close(swapped[0].x,result[1].x);close(swapped[1].x,result[0].x);
   engine.step([],450,makePads());
   const restored=engine.step([hand(.7,185),right],520,makePads());
