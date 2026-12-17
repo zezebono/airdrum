@@ -13,7 +13,7 @@ self.onmessage=async ({data})=>{
       const common={baseOptions,runningMode:'VIDEO'};
       tracker=foot ? await PoseLandmarker.createFromOptions(files,{...common,numPoses:1}) :
         await HandLandmarker.createFromOptions(files,{...common,numHands:2,
-          minHandDetectionConfidence:0.5,minHandPresenceConfidence:0.48,minTrackingConfidence:0.5});
+          minHandDetectionConfidence:0.40,minHandPresenceConfidence:0.32,minTrackingConfidence:0.36});
       self.postMessage({ready:true});
       return;
     }

@@ -77,6 +77,8 @@ export function handMask(hand) {
   const triangles=[];
   const outline=new Path2D();
   function polygon(points) {
+    // Match the winding of all overlapping finger capsules for the 2D mask.
+    if(points.reduce((s,p,i)=>{const q=points[(i+1)%points.length];return s+p[0]*q[1]-p[1]*q[0]},0)<0)points.reverse();
     const p=points[0];
     outline.moveTo(p[0],p[1]);
     for(let i=1;i<points.length;i++){
@@ -88,6 +90,23 @@ export function handMask(hand) {
   for(const indices of [[0,1,2,5,9,13,17],[5,6,10,14,18,17,13,9]]) {
     polygon(indices.map(i=>[joints[i][0],joints[i][1],z+joints[i][2]-.012]));
   }
+  // Curled fingertips are the foreground surface. A continuous hull, rather
+  // than separate finger capsules, keeps the shaft inside the closed fist.
+  const rim=joints.slice(2).map(([x,y])=>[x,y,z-.10]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const half=pts=>{
+    const edge=[];
+    for(const p of pts){
+      while(edge.length>1){
+        const a=edge.at(-2),b=edge.at(-1);
+        if((b[0]-a[0])*(p[1]-a[1])>(b[1]-a[1])*(p[0]-a[0]))break;
+        edge.pop();
+      }
+      edge.push(p);
+    }
+    return edge.slice(0,-1);
+  };
+  const hull=[...half(rim),...half(rim.reverse())];
+  if(hull.length>=3)polygon(hull);
   const radius=[.021,.015,.012,.010,.008,.012,.010,.008,.007,.012,.010,.008,.007,
     .011,.009,.008,.007,.0085,.008,.0065,.006];
   for(let i=1;i<21;i++){
@@ -96,7 +115,7 @@ export function handMask(hand) {
     const axis=Math.atan2(y2-y1,x2-x1);
     const corners=[];
     for (const k of [i,j]) {
-      const [x,y,d]=joints[k],r=radius[k]*F/(z+d);
+      const [x,y,d]=joints[k],r=radius[k]*F/(z+d)*1.35;
       for(let s=0;s<=6;s++){
         const a=axis-Math.PI/2+(k===j?Math.PI:0)+s*Math.PI/6;
         corners.push([x+r*Math.cos(a),y+r*Math.sin(a),z+d-radius[k]*.83]);
@@ -168,8 +187,7 @@ export function paintFallback(c,hand){
   const [x,y]=project(at(BUTT)),[u,v]=project(at(TIP));
   c.save();
   c.beginPath();c.rect(0,0,W,H);
-  const shape=new Path2D();shape.rect(0,0,W,H);shape.addPath(hand.mask.outline);
-  c.clip(shape,'evenodd');
+  // The compositor restores the opaque fingers over this fallback below.
   c.translate(x,y);c.rotate(Math.atan2(v-y,u-x));
   const size=.007*F/hand.depth;
   const fill=c.createLinearGradient(0,-size,0,size);
@@ -180,4 +198,6 @@ export function paintFallback(c,hand){
     c.lineTo(Math.hypot(px-x,py-y),sign*F*r/point[2]);
   }
   c.fill();c.restore();
+  c.save();c.clip(hand.mask.outline);
+  c.drawImage(document.getElementById('feed'),0,0,W,H);c.restore();
 }

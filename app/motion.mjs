@@ -41,7 +41,9 @@ export class Stick {
     }
     if (this.locked) {
       this.low = Math.max(this.low,point.y);
-      if (this.low-point.y<22) return {state:'복귀'};
+      // A palm still travelling down can create a one-frame tip bounce when
+      // the estimated knuckle angles flip. Require a genuine recovery.
+      if (this.low-point.y<22 || point.gy-prev.gy>dt*.09) return {state:'복귀'};
       this.locked = false;
     }
     if (!pad || this.armed!==pad.id) this.armed = null;
@@ -65,7 +67,7 @@ export class Stick {
     const early=lead>0 && until>0 && until<=Math.min(lead,dt,20) &&
       wasDown && pad.y-point.y<=18 && vy>speed*1.25 &&
       Math.abs(vx)<vy*0.38 && inside(projectedX,pad,16);
-    if (!crossing && !early) return {state:'내리침'};
+    if ((!crossing && !early) || point.strokeOk===false) return {state:'내리침'};
     this.locked=true;
     this.low=point.y;
     this.down=false;
@@ -78,8 +80,8 @@ export class Stick {
 // Use grip positions (never stick tips) for identity. Tips may cross
 // in space even when the two hands are clearly separated.
 export class Hands {
-  constructor() {
-    this.tracks=[0,1].map(()=>({stick:new Stick(),grip:new Grip(),last:null}));
+  constructor(GripModel=Grip) {
+    this.tracks=[0,1].map(()=>({stick:new Stick(),grip:new GripModel(),last:null}));
   }
   reset(recalibrate=false){
     for(const track of this.tracks){
@@ -101,7 +103,7 @@ export class Hands {
       [l,r]=[r,l];
     }
     for(const slot of [!a&&l,!b&&r]) if(slot){
-      slot.stick.reset();slot.grip.lost(t);
+      if(!slot.grip.lost(t))slot.stick.reset();
     }
     return hands.map((p,i)=>{
       const slot=i?r:l;

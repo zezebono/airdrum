@@ -58,7 +58,7 @@ export class Drums {
     this.level=level;
     if(this.master) this.master.gain.setTargetAtTime(level,this.ctx.currentTime,0.01);
   }
-  play(id,velocity=0.9) {
+  play(id,velocity=0.9,when=0) {
     const ctx=this.ctx;
     const src=ctx.createBufferSource();
     src.buffer=this.buffers[id];
@@ -66,6 +66,7 @@ export class Drums {
     gain.gain.value=0.23+0.77*velocity;
     src.playbackRate.value=0.97+velocity*0.045+Math.random()*0.013;
     src.connect(gain).connect(this.master);
-    src.start();
+    src.start(when);
+    return src;
   }
 }

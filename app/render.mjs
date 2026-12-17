@@ -1,5 +1,6 @@
 import {createSticks,handMask,paintFallback} from './sticks.mjs';
 import {kit,W,H} from './motion.mjs';
+import {GUIDE_X,GUIDE_Y} from './grip3d.mjs';
 const ctx=selector=>{
   const canvas=document.querySelector(selector);
   canvas.width=W*2;canvas.height=H*2;
@@ -175,6 +176,42 @@ function cue(hand){
     c.lineWidth=4;c.strokeStyle='#d0fa70';c.stroke();
   }
 }
+// Mirrored, loose fist, viewed from the knuckles. The thumb overlaps the
+// index curl. Two separate pieces of the shaft leave the grip transparent.
+function guide(sign) {
+  c.save();
+  c.translate(sign===1?GUIDE_X:W-GUIDE_X,GUIDE_Y);
+  c.scale(sign,1);
+  const ink='#e9ffd9ed';
+  const shaft=grad(-4,0,4,0,['#c39c61a6','#ffebb8f0','#ffdf9abb','#c0976080']);
+  c.shadowColor='#040709';c.shadowBlur=5;
+  box(-4,-156,8,143,4,shaft,'#fff5cdc9');
+  box(-2.4,-174,4.8,28,2,shaft);
+  oval(0,-176,4.2,6.8,shaft,'#fff5cdc9');
+  box(-4,47,8,32,4,shaft,'#fff5cdc9');
+  c.lineWidth=2;c.lineJoin='round';
+  const shape=(d,fill,stroke=ink,w=2)=>{
+    const path=new Path2D(d);
+    if(fill){c.fillStyle=fill;c.fill(path)}
+    c.strokeStyle=stroke;c.lineWidth=w;c.stroke(path);
+  };
+  c.setLineDash([5,7]);oval(0,12,68,68,null,'#d5ffad9c',1.6);c.setLineDash([]);
+  shape('M-60 33 Q-53 18 -48 -7 L-37 -18 Q-24 -28 -2 -19 L28 -10 L26 33 Q20 53 -14 52 L-38 61',
+    grad(-40,5,-45,62,['#a7cc8078','#99d67745','#a3d96800']));
+  c.shadowBlur=0;
+  for(let i=3;i>=0;i--){
+    c.save();c.translate(-i*1.1,-17+i*16);c.scale(1-i*.06,1-i*.035);
+    shape('M-24 3 Q-24 -4 -14 -5 L16 -4 Q32 -4 31 7 Q30 17 15 16 L-14 14 Q-25 13 -24 3Z',
+      grad(0,-5,0,16,['#eaffcf69','#a7e97535','#52895255']),ink,1.6);
+    shape('M11 -1 Q7 5 10 12',null,'#d6febb8a',1.3);
+    c.restore();
+  }
+  shape('M-41 -9 Q-32 -21 -19 -24 Q-7 -26 -3 -38 L1 -45 C8 -54 20 -47 18 -33 Q17 -19 8 -10 Q1 -2 -9 3',
+    grad(0,-43,-8,2,['#cdf39c91','#83bd58ad']),ink,2.3);
+  shape('M3 -39 Q6 -47 13 -42 L12 -34 Q9 -30 1 -33Z','#ffffff30','#f0ffe3c4',1.1);
+  shape('M-32 -8 Q-22 -6 -16 4 M-6 -24 L0 -21',null,'#e2ffc292',1.6);
+  c.restore();
+}
 function render(now) {
   raf=0;
   if(source) drawFrame();
@@ -188,6 +225,9 @@ function render(now) {
     else drawPad(board.find(p=>p.id===id),f);
   }
   const held=lastHands.filter(p=>p.held);
+  if(guides)for(const sign of [1,-1]){
+    if(!held.some(p=>p.gripSide===sign))guide(sign);
+  }
   for(const p of held) {
     p.mask??=handMask(p);
     // Restore foreground fingers over drums and under the 3D stick.

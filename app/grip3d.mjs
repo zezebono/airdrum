@@ -15,8 +15,6 @@ const distance=(a,b)=>length(sub(a,b));
 export const project=([x,y,z])=>[W/2+F*x/z,H/2+F*y/z];
 export const lift=(x,y,z)=>[(x-W/2)*z/F,(y-H/2)*z/F,z];
 const mean=v=>mul(v.reduce(add),1/v.length);
-const local=(basis,dir)=>basis.map(axis=>dot(dir,axis));
-const world=(basis,v)=>basis.map((axis,i)=>mul(axis,v[i])).reduce(add);
 
 // Base knuckles and wrist form a rigid frame even as individual fingers flex.
 export function palmBasis(p) {
@@ -33,9 +31,11 @@ function fingerFolded(p,i) {
   return span<arc*0.9 || distance(p[0],p[i+3])<distance(p[0],p[i+1])*1.04;
 }
 function pinch(p){
-  // The fulcrum lies between the thumb pad and the side of the index finger.
-  const thumb=mix(p[3],p[4],0.53), index=mix(p[5],p[6],0.76);
-  return mix(index,thumb,0.46);
+  // A vertical shaft enters the fist at the web between thumb and index.
+  // Use the top of the index curl, never the gap between two knuckles.
+  const thumb=mix(p[3],p[4],0.44);
+  const index=mix(p[6],p[7],0.38);
+  return mix(index,thumb,0.43);
 }
 
 export function observeHand(points,metric,aspect,side) {
@@ -64,55 +64,127 @@ export function observeHand(points,metric,aspect,side) {
     joints:screen.map(([x,y],i)=>[x,y,model[i][2]-pivot[2]])};
 }
 
-function neutral(gx,gy,sign) {
-  const toward=unit(mul(lift(gx,gy,1),-1));
-  const right=unit(cross(toward,[0,1,0]));
-  const down=unit(cross(right,toward));
-  return unit(add(toward,add(mul(right,0.40*sign),mul(down,-0.26))));
+export const GUIDE_X=300, GUIDE_Y=287;
+export const LOCK_MS=360;
+export function readyPose({closed,basis,joints,gx,gy}) {
+  if(!closed)return '가볍게 쥐세요';
+  // A loosely folded thumb is valid. Extending it like a thumbs-up is optional.
+  if(joints?.length===21){
+    const y=i=>joints[i][1];
+    const span=Math.hypot(joints[5][0]-joints[17][0],y(5)-y(17));
+    if(basis[0][1]>-.32 || y(17)-y(5)<.33*span ||
+       (y(3)+y(4))/2>y(17)-span*.23)return '엄지를 위로';
+    if(Math.abs(Math.min(gx,W-gx)-GUIDE_X)>130 || Math.abs(gy-GUIDE_Y)>97)return '가이드 안으로';
+  }
+  return '';
 }
 
-const LOCK_MS=360;
+// Extract the best 2D rotation of all three palm axes in a coordinate plane.
+// Using just the thumb tip is particularly unstable when the fist faces the lens.
+function rotation(base,basis,i,j) {
+  let x=0,y=0;
+  for(let k=0;k<3;k++){
+    const a=base[k],b=basis[k];
+    x+=a[i]*b[i]+a[j]*b[j];
+    y+=a[i]*b[j]-a[j]*b[i];
+  }
+  return Math.atan2(y,x);
+}
+const relativeAngle=(a,b)=>Math.acos(clamp((a.reduce((s,v,k)=>s+dot(v,b[k]),0)-1)/2,-1,1));
+const median=xs=>xs.slice().sort((a,b)=>a-b)[Math.floor(xs.length/2)];
 export class Grip {
   constructor(){this.reset()}
   reset(){
-    this.axisLocal=null;
-    this.since=this.previous=this.lastSeen=null;
-    this.depth=this.dir=null;
+    this.rest=null;this.previous=this.lastSeen=null;
+    this.samples=[];this.depth=null;this.flex=0;this.bank=0;this.yaw=0;this.swing=0;
+    this.supported=false;this.missing=false;
   }
   lost(t){
-    this.since=this.previous=null;
-    if(this.lastSeen!==null && t-this.lastSeen>1500) this.reset();
+    this.missing=true;
+    if(t-this.lastSeen>82){this.samples.length=0;this.previous=null}
+    if(this.lastSeen!==null && t-this.lastSeen>1500)this.reset();
+    return !!(this.rest && this.previous);
   }
-  update(obs,t) {
-    const {basis,gx,gy,closed,depth,joints}=obs;
-    const dt=this.lastSeen===null?0:t-this.lastSeen;
-    const prior=this.previous;
-    const reacquired=!prior || dt>110 || dt<=0;
-    this.previous=obs;this.lastSeen=t;
-    let progress=0;
-    if(!this.axisLocal){
-      const stable=!reacquired && Math.hypot(gx-prior.gx,gy-prior.gy)<Math.max(15,dt*.6)
-        && dot(prior.basis[2],basis[2])>0.92;
-      if(!closed || !stable || this.since===null) this.since=closed?t:null;
-      progress=this.since===null?0:clamp((t-this.since)/LOCK_MS,0,1);
-      if(progress<1) return {gx,gy,x:gx,y:gy,side:obs.side,progress,held:false,
-        state:closed?'쥔 자세 유지':'손을 가볍게 쥐세요'};
-      this.dir=neutral(gx,gy,gx<W/2?1:-1);
-      this.axisLocal=local(basis,this.dir);
+  update(obs,t){
+    const {basis,gx,gy,depth,joints}=obs;
+    const prior=this.previous, dt=this.lastSeen===null?0:t-this.lastSeen;
+    const skipped=this.missing;
+    const reacquired=!prior || dt>95 || dt<=0;
+    this.previous=obs;this.lastSeen=t;this.missing=false;
+    const wrist=(joints?.[0]?.[1]??gy)-gy;
+    let justBound=false;
+    if(!this.rest){
+      const issue=readyPose(obs);
+      const anchor=this.samples[0];
+      if(anchor && (reacquired || dt>95 || Math.hypot(gx-anchor.gx,gy-anchor.gy)>29 ||
+          !obs.closed))this.samples.length=0;
+      const stable=!this.samples.length || relativeAngle(anchor.basis,basis)<.46;
+      if(!stable || issue){
+        if(t-this.samples.at(-1)?.t>85)this.samples.length=0;
+        return {gx,gy,x:gx,y:gy,side:obs.side,progress:0,held:false,state:issue||'그대로 유지'};
+      }
+      this.samples.push({t,depth,gx,gy,basis,wrist});
+      const progress=this.samples.length?clamp((t-this.samples[0].t)/LOCK_MS,0,1):0;
+      if(progress<1)return {gx,gy,x:gx,y:gy,side:obs.side,progress,held:false,
+        state:issue||'그대로 유지'};
+      const range=median(this.samples.map(p=>p.depth));
+      // Calibrate the *visual* scale once. MediaPipe's monocular range isn't
+      // an absolute camera measurement, especially when knuckles are occluded.
+      this.depth=clamp(1.22+(range-.75)*.44,1.15,1.72);
+      const center=basis.map((_,i)=>unit(mean(this.samples.map(s=>s.basis[i]))));
+      this.rest={basis:center,gy:median(this.samples.map(s=>s.gy)),wrist:median(this.samples.map(s=>s.wrist)),
+        range,z:this.depth,sign:gx<W/2?1:-1};
+      this.samples.length=0;justBound=true;
     }
-    // The stored grip is a local direction, not a screen-space offset.
-    // Rotate it with the current palm. Dampen small jitter while letting
-    // decisive wrist flicks through without waiting for a future frame.
-    const raw=unit(world(basis,this.axisLocal));
-    const angle=Math.acos(clamp(dot(this.dir,raw),-1,1));
-    const jump=!reacquired && angle>1.25;
-    const alpha=1-Math.exp(-dt*(0.013+Math.min(0.16,angle*0.55)));
-    this.dir=reacquired ? raw : unit(mix(this.dir,raw,alpha));
-    const depthRate=this.depth && Math.abs(depth-this.depth)>0.08 ? .025:.008;
-    this.depth=reacquired || !this.depth ? depth : this.depth+(depth-this.depth)*(1-Math.exp(-dt*depthRate));
+    const r=this.rest,ms=clamp(dt,1,75);
+    const badDepth=depth<=.541||depth>=2.449;
+    const pitch=rotation(r.basis,basis,1,2);
+    const roll=rotation(r.basis,basis,0,1);
+    const turn=rotation(r.basis,basis,2,0);
+    // An independently visible cue: the vertical gap from wrist to thumb
+    // closes as the knuckles rotate towards the camera. Test motion in the
+    // original image so a single spurious 3D pose cannot validate itself.
+    const fold=(r.wrist-wrist)/Math.max(30,r.wrist);
+    const dy=prior?gy-prior.gy:0,dx=prior?gx-prior.gx:0;
+    const down=r.wrist>15 && fold>.28 && pitch>.21 && dy>dt*.10 && Math.abs(dx)<dy+9;
+    const consistent=!reacquired && Math.hypot(dx,dy)<dt*1.45+12;
+    const jump=!reacquired && relativeAngle(prior.basis,basis)>1.13 && !(down&&consistent);
+    const bridge=skipped && down && consistent && Math.abs(dx)<38 && prior.side===obs.side;
+    // Fast wrist bends should act on this frame. Steer the angular channels
+    // separately, limiting isolated flips without delaying the tracked grip.
+    if(!justBound && !jump && !reacquired){
+      const steer=(v,to,rate,k)=>v+clamp((to-v)*(1-Math.exp(-ms*k)),-rate*ms,rate*ms);
+      if(!badDepth){
+        const ratio=clamp(depth/r.range,.75,1.32);
+        this.depth=steer(this.depth,r.z*(1+.36*(ratio-1)),.00055,.005);
+      }
+      const bend=clamp(pitch,-.22,1.12)*2.24+clamp(gy-r.gy,-85,160)*.0032;
+      const target=clamp(r.wrist>15 ? Math.max(bend,fold*2.25) : bend,-.34,1.99);
+      const oldFlex=this.flex,delta=target-oldFlex;
+      const previous=this.swing;
+      const limit=(previous*delta>0 ? .46 : .34)*Math.max(1,ms/34);
+      const rate=down && (skipped || pitch>.9) ? .022 : Math.min(.0136,limit/ms);
+      this.flex=steer(this.flex,target,rate,Math.abs(delta)>.115 ? .14 : .030);
+      this.swing=this.flex-oldFlex;
+      this.bank=steer(this.bank,clamp(roll,-.85,.85),.006,.04);
+      this.yaw=steer(this.yaw,clamp(turn,-.95,.95),.006,.04);
+      // A lone downward orientation glitch cannot constitute a wrist hit.
+      this.supported=(obs.closed || prior.closed) && (dy>=2 || (previous>.025 && this.swing>.025));
+    }else{this.swing=0;this.supported=false}
+    // Exactly vertical at bind. Swing towards the lens in a bounded arc.
+    // Express tilt relative to the local viewing ray, so translating sideways
+    // alone doesn't lengthen the stick. The 3D mesh and hit point share this axis.
+    const lateral=clamp(.32*this.bank-.34*this.yaw,-.34,.34);
+    const azimuth=r.sign*.49+clamp(lateral,-.087,.087);
+    const swing=Math.sin(this.flex),up=Math.cos(this.flex);
+    const vz=-swing*Math.cos(azimuth);
+    const vx=swing*Math.sin(azimuth)+lateral*Math.max(0,up);
+    const vy=-up;
+    const axis=unit([vx+(gx-W/2)*vz/F,vy+(gy-H/2)*vz/F,vz]);
     const origin=lift(gx,gy,this.depth);
-    const [x,y]=project(add(origin,mul(this.dir,TIP)));
-    return {gx,gy,x,y,origin,axis:this.dir,side:obs.side,held:true,joints,
-      resetStroke:reacquired||jump,depth:this.depth};
+    const [x,y]=project(add(origin,mul(axis,TIP)));
+    return {gx,gy,x,y,origin,axis,side:obs.side,held:true,joints,
+      gripSide:r.sign,resetStroke:justBound||jump||reacquired||(skipped&&!bridge),strokeOk:this.supported,
+      depth:this.depth};
   }
 }

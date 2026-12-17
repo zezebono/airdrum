@@ -37,6 +37,7 @@ function pedalChange(){
 }
 el('pedal').onchange=pedalChange;
 function regrip() {
+  if(!guides)el('guides').click();
   hands.reset(true);
   display(pads);
   el('gripHint').hidden=!camera;
@@ -141,9 +142,10 @@ function onHands({hands:points,t,start,frame}) {
   updated=now;
   const count=found.filter(p=>p.held).length;
   el('state').textContent=count?'스틱 '+count+'개 연결':points.length?'그립 맞추는 중':'양손을 보여 주세요';
-  el('gripHint').hidden=count>0;
+  el('gripHint').hidden=count>0||!guides;
   el('gripHint').textContent=found.some(p=>p.state==='겹침')?'손을 어깨너비로 벌려 주세요':
-    found.some(p=>p.progress>0)?'쥔 자세를 잠시 유지하세요':'가슴 높이에서 스틱을 쥐듯 손가락을 말아 주세요';
+    found.some(p=>p.progress>0)?'원이 찰 때까지 잠깐 멈춰 주세요':
+    found.some(p=>p.state==='엄지를 위로')?'엄지를 검지 위에 가볍게 얹어 주세요':'엄지가 위로 오도록 주먹을 가이드에 맞춰 주세요';
   el('handState').hidden=!found.length||!guides;
   el('handState').textContent=found.sort((a,b)=>a.gx-b.gx).map(p=>p.state).join('    /    ');
   if(history.length>2) {
@@ -160,7 +162,7 @@ function onFoot({pose,t,start}){
   if(result.hit)play(result.hit);
   el('pedalState').textContent=result.state;
 }
-function stop(message='드럼스틱을 잡듯 손을 가볍게 쥐어 보세요') {
+function stop(message='엄지를 위로 향하고 주먹을 가볍게 쥐세요') {
   camera?.stop();camera=null;
   hands.reset(true);pedal.reset();history=[];played=0;previous=null;display(pads);
   el('gripHint').hidden=el('bind').hidden=el('guides').hidden=true;
